@@ -1,0 +1,77 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cleaning marketplace</title>
+<style>
+:root{--ink:#000;--paper:#fff;--stone:#e9e4dc;--grey:#6b665e}
+*{box-sizing:border-box}body{margin:0;font:16px/1.5 "Avenir Next",system-ui,sans-serif;background:var(--paper);color:var(--ink)}
+main{max-width:440px;margin:auto;padding:32px 20px}h1{font-size:40px;line-height:1.05;letter-spacing:-.03em;margin:0 0 28px}h2{font-size:22px;margin:32px 0 8px}
+label{display:block;margin:14px 0 4px}input,select{width:100%;font:inherit;padding:14px;border:0;border-radius:6px;background:var(--stone);color:var(--ink)}
+.check{display:flex;gap:10px;align-items:center}.check input{width:20px;height:20px;accent-color:#000}
+button{width:100%;font:inherit;font-weight:600;padding:15px;margin-top:14px;border:2px solid var(--ink);border-radius:6px;background:var(--ink);color:var(--paper)}
+button.alt{background:var(--paper);color:var(--ink)}:focus-visible{outline:3px solid #a8906c}
+.row{border-top:1px solid var(--stone);padding:16px 0}#msg{color:var(--grey);min-height:24px}[hidden]{display:none}
+</style></head><body><main>
+<h1>A clean home, booked.</h1><p id="msg" role="status"></p>
+<form id="auth"><label for="email">Email</label><input id="email" type="email" required autocomplete="email">
+<label for="pass">Password (8+ characters)</label><input id="pass" type="password" minlength="8" required>
+<button value="in">Sign in</button><button class="alt" value="up">Create account</button></form>
+<section id="app" hidden><p id="who"></p>
+<form id="apply"><h2>Apply as a cleaner</h2><p id="state"></p>
+<label for="name">Full name</label><input id="name" required>
+<label for="area">Your area</label><select id="area">
+<option value="43.6532,-79.3832">Downtown Toronto</option><option value="43.7615,-79.4111">North York</option><option value="43.7764,-79.2318">Scarborough</option><option value="43.6205,-79.5132">Etobicoke</option><option value="43.5890,-79.6441">Mississauga</option><option value="43.7315,-79.7624">Brampton</option><option value="43.8561,-79.3370">Markham</option><option value="43.8361,-79.4983">Vaughan</option></select>
+<label for="radius">How far you travel, km</label><input id="radius" type="number" min="1" max="100" value="15" required>
+<label class="check"><input type="checkbox" name="s" value="standard" checked>Standard</label>
+<label class="check"><input type="checkbox" name="s" value="deep">Deep cleaning</label>
+<label class="check"><input type="checkbox" name="s" value="move">Move-in or move-out</label>
+<label class="check"><input type="checkbox" name="s" value="post_construction">Post-construction</label>
+<button>Send application</button></form>
+<div id="admin" hidden><h2>Cleaner applications</h2><div id="list"></div></div>
+<button class="alt" id="out">Sign out</button></section></main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+const $=id=>document.getElementById(id), say=t=>$('msg').textContent=t;
+const db=supabase.createClient('https://nweotyydsepllcbqwrdn.supabase.co','sb_publishable_wWQj2aD74SbJ--yPQ9WqLw_BVZfz-QO');
+
+async function show(){
+  const {data:{session}}=await db.auth.getSession();
+  $('auth').hidden=!!session; $('app').hidden=!session;
+  if(!session) return;
+  const id=session.user.id;
+  const {data:p,error}=await db.from('profiles').select('role,full_name').eq('id',id).single();
+  if(error) return say(error.message);
+  $('who').textContent=session.user.email; $('name').value=p.full_name||'';
+  const {data:c}=await db.from('cleaners').select('approved').eq('id',id).maybeSingle();
+  $('state').textContent=!c?'':c.approved?'Status: approved':'Status: waiting for approval';
+  $('admin').hidden=p.role!=='admin';
+  if(p.role==='admin') list();
+}
+async function list(){
+  const {data,error}=await db.from('cleaners').select('id,approved,radius_km,services,profiles!cleaners_id_fkey(full_name)');
+  if(error) return say(error.message);
+  $('list').replaceChildren(...data.map(c=>{
+    const row=document.createElement('div'); row.className='row';
+    const t=document.createElement('p');
+    t.textContent=`${c.profiles?.full_name}: ${c.services.join(', ')}; ${c.radius_km} km; ${c.approved?'approved':'not approved'}`;
+    const b=document.createElement('button'); b.textContent=c.approved?'Remove approval':'Approve';
+    b.onclick=async()=>{const {error}=await db.rpc('set_cleaner_approval',{p_cleaner:c.id,p_approved:!c.approved});
+      say(error?error.message:'Saved'); show();};
+    row.append(t,b); return row;
+  }));
+  if(!data.length) $('list').textContent='No applications yet.';
+}
+$('auth').onsubmit=async e=>{
+  e.preventDefault(); say('Please wait…');
+  const cred={email:$('email').value,password:$('pass').value};
+  const {data,error}=e.submitter.value==='up'?await db.auth.signUp(cred):await db.auth.signInWithPassword(cred);
+  say(error?error.message:data.session?'':'Check your email to confirm your account.'); show();
+};
+$('apply').onsubmit=async e=>{
+  e.preventDefault();
+  const [lat,lng]=$('area').value.split(',').map(Number);
+  const {error}=await db.rpc('apply_as_cleaner',{p_name:$('name').value,p_lat:lat,p_lng:lng,p_radius:Number($('radius').value),
+    p_services:[...document.querySelectorAll('[name=s]:checked')].map(x=>x.value)});
+  say(error?error.message:'Application sent.'); show(); scrollTo(0,0);
+};
+$('out').onclick=async()=>{await db.auth.signOut(); say(''); show();};
+show();
+</script></body></html>
